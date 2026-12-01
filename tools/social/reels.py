@@ -27,7 +27,7 @@ W, H = ms.W, ms.H
 TTS_CACHE = ms.ROOT.parent / 'соцсети' / '_tts'
 TTS_HZ = 48000      # 04.11.2026: голос от Azure в 48 кГц (в 24 кГц звучал сухо и с хрипотцой)
 SHORT_WORDS, SHORT_RATE = 3, '+0%'   # до трёх слов — без ускорения: слово выговаривается целиком, а растяжение темпа даёт металл в голосе
-RATE = os.environ.get('REELS_RATE') or '+12%'   # 11.10.2026 владелец: «медленно, можно быстрее на 15–20 %»; было -5 %, стало +12 %. Темп утверждён
+RATE = os.environ.get('REELS_RATE') or '+6%'   # 24.11.2026: вариант Е, было +12 % (11.10.2026)   # 11.10.2026 владелец: «медленно, можно быстрее на 15–20 %»; было -5 %, стало +12 %. Темп утверждён
 SENT_GAP = 0.15       # пауза между предложениями внутри фразы: «миллисекунды и сразу дальше, не терять внимание» (11.10.2026)
 STEP_GAP = 0.25        # пауза между шагами «Разбора» и «Истории» (было 0,5 с)
 EMOJI_FONT = '/System/Library/Fonts/Apple Color Emoji.ttc'
@@ -40,6 +40,12 @@ BADGE = {'cards': 'Qazaq Trainer · Тіл сабағы', 'quiz': 'Qazaq Trainer
          'tip': 'Qazaq Trainer · Талдау', 'story': 'Qazaq Trainer · Оқиға'}
 RU_TYPES = ('tip', 'story')
 # русские голоса в той же пропорции, что Daulet и Aigul: мужской в двух роликах из трёх
+# Проба звука (24.11.2026, владелец: «прихрипывает, не хватает гладкости»): AUDIO_EXP=clean|warm|off.
+# clean: запас по пикам у каждого куска (-4 дБ) и усиление в миксе +2 дБ, ограничитель почти не работает.
+# warm: clean + мягкая обработка голоса (срез низа, лёгкий компрессор 2:1, де-эссер, чуть меньше резкости на 7 кГц).
+# 24.11.2026 владелец выбрал вариант Е на слух: warm и темп +6 % стали стандартом. Старый звук: AUDIO_EXP=off REELS_RATE=+12%.
+AUDIO_EXP = os.environ.get('AUDIO_EXP', 'warm')
+if AUDIO_EXP == 'off': AUDIO_EXP = ''
 KK_VOICE = ms.DAULET   # 04.11.2026 владелец: казахский голос только Даулет (у Айгуль слышалась «электронность»)
 RU_VOICE = {ms.DAULET: 'ru-RU-DmitryNeural', ms.AIGUL: 'ru-RU-SvetlanaNeural'}
 KK_LETTERS = set('әғқңөұүһіӘҒҚҢӨҰҮҺІ')
@@ -171,7 +177,7 @@ def tts(text, voice, mute):
     parts = [x for x in re.split(r'(?<=[.?!…])\s+', text.strip()) if x]
     short = len(text.split()) <= SHORT_WORDS
     # v9: у длинных фраз хвост 0,15 с (с 0,25 «Разборы» выросли на секунду), у коротких прежний v8 с хвостом 0,25
-    path = TTS_CACHE / (hashlib.sha1(('%s|%s|%s|%s|%s' % ('v8' if short else 'v9', RATE, SENT_GAP, voice, text)).encode()).hexdigest()[:16] + '.wav')
+    path = TTS_CACHE / (hashlib.sha1(('%s|%s|%s|%s|%s%s' % ('v8' if short else 'v9', RATE, SENT_GAP, voice, text, ('|' + AUDIO_EXP) if AUDIO_EXP else '')).encode()).hexdigest()[:16] + '.wav')
     if path.exists(): return path, ms.duration(path)
     if len(parts) > 1:
         files = [tts(x, voice, mute)[0] for x in parts]
@@ -193,13 +199,15 @@ def tts(text, voice, mute):
     head = 'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.05:window=0.005'
     tail = 'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=%.2f:window=0.005' % (0.25 if short else 0.15)
     trim = ','.join([head, 'areverse', tail, 'areverse'])   # без компрессора: он добавлял «электронность» (04.11.2026)
+    if AUDIO_EXP == 'warm':
+        trim += ',highpass=f=70,equalizer=f=7000:t=q:w=1.5:g=-2,deesser=i=0.3,acompressor=threshold=-22dB:ratio=2:attack=15:release=180:knee=6'
     cut = path.with_suffix('.cut.wav')
     subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', str(raw), '-af', trim, '-c:a', 'pcm_s16le', str(cut)], check=True)
     # Ровная громкость каждого куска простым усилением: средняя -15 дБ, пик не выше -1 дБ. Раньше слова шли с разницей до 7 дБ,
     # а общее усиление +5 дБ загоняло громкие в ограничитель — отсюда «хрип» (04.11.2026)
     o = subprocess.run(['ffmpeg', '-i', str(cut), '-af', 'volumedetect', '-f', 'null', '-'], capture_output=True, text=True).stderr
     mean = float(re.search(r'mean_volume: (-?[\d.]+)', o).group(1)); peak = float(re.search(r'max_volume: (-?[\d.]+)', o).group(1))
-    gain = min(-15 - mean, -1 - peak)
+    gain = min(-15 - mean, -1 - peak) if not AUDIO_EXP else min(-17 - mean, -4 - peak)
     subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', str(cut), '-af', 'volume=%.2fdB' % gain, '-c:a', 'pcm_s16le', str(path)], check=True)
     raw.unlink(); cut.unlink()
     return path, ms.duration(path)
@@ -467,10 +475,12 @@ def sfx(name):
 # соцсети/музыка/ИСТОЧНИКИ.txt. Ролики 1–14 очереди одобрены без музыки и не пересобираются.
 MUSIC = ms.ROOT.parent / 'соцсети' / 'музыка' / 'atlas-kazakhstan.mp3'
 MUSIC_GAIN = -22      # дБ: та же пропорция к голосу, что была при -18 и усилении +9 (31.10.2026 голос +5)
-VOICE_GAIN = 4        # 04.11.2026: громкость выравнивается в tts() по каждому куску; +4 дБ поднимают Даулета до ~-15,5 LUFS, пик остаётся ниже ограничителя. До этого: ровное усиление голоса. Было +9 с alimiter: ограничитель на первом пике давил голос на 3–5 дБ и
+VOICE_GAIN = 4 if os.environ.get('AUDIO_EXP') == 'off' else 2        # 04.11.2026: громкость выравнивается в tts() по каждому куску; +4 дБ поднимают Даулета до ~-15,5 LUFS, пик остаётся ниже ограничителя. До этого: ровное усиление голоса. Было +9 с alimiter: ограничитель на первом пике давил голос на 3–5 дБ и
                       # медленно отпускал, первые 0,2 с фразы проседали и «лагали» (замер 31.10.2026). Теперь он только страховка
 LIMITER = 'alimiter=limit=0.95:attack=2:release=200:level=false'
 AUDIO_OUT = 'aresample=44100,aformat=channel_layouts=stereo'   # 24 кГц моно Instagram пережимал до ~27 кбит/с
+# После перевода в стерео голос на ~3 дБ тише: доводим до ~-15 LUFS уже здесь, за ограничителем, чтобы он не срезал слова (вариант Е, 24.11.2026)
+if os.environ.get('AUDIO_EXP', 'warm') != 'off': AUDIO_OUT += ',volume=3.3dB'
 MUSIC_STARTS = [0, 20, 40, 60, 80, 100]   # с какой секунды трека начинать — по ролику, чтобы подряд не звучали одинаково
 
 def assemble(segs, mp4, music_start=None, overlays=()):
@@ -620,7 +630,7 @@ def build(v, out, mute):
     seg(tmp / 'cta.png', d_cta, cta_a, key=True)
 
     mp4 = out / (v['id'] + '.mp4')
-    total = assemble(segs, mp4, None if '--no-music' in sys.argv else MUSIC_STARTS[sum(map(ord, v['id'])) % len(MUSIC_STARTS)], overlays)
+    total = assemble(segs, mp4, None if '--no-music' in sys.argv else (int(os.environ['MUSIC_START']) if os.environ.get('MUSIC_START') else MUSIC_STARTS[sum(map(ord, v['id'])) % len(MUSIC_STARTS)]), overlays)
     problems = ['%s: текст заходит на подпись внизу (до %d px)' % (w, b) for w, b in bottoms if b > BOTTOM]
     lo, hi = DUR[v['type']]
     if v.get('countdown'): hi += max(0, int(v['countdown']) - ms.COUNTDOWN)   # дольше думать — дольше ролик

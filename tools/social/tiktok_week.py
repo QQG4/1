@@ -32,8 +32,8 @@ def approved():
     return [r['n'] for r in json.loads(out)[0]['results']]
 
 def scenario(vid):
-    """Сценарий ролика по id из всех недель (кампания недели нужна подписи)."""
-    for f in sorted(SOC.glob('неделя-*/сценарии.json')):
+    """Сценарий ролика по id из всех недель и серий вне банка (кампания нужна подписи)."""
+    for f in sorted(SOC.glob('неделя-*/сценарии.json')) + [SOC / 'по-казахски' / 'сценарии.json']:   # серия с 23.11.2026
         data = json.loads(f.read_text())
         for v in data['videos']:
             if v['id'] == vid: return dict(v, campaign=data['campaign'])

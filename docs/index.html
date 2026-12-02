@@ -4079,6 +4079,12 @@ window.KZ = window.KZ || {};
 
   /* ---------- вид ---------- */
   function examName(exam) { return KZ.exams[exam].name; }
+  /* Первый незаконченный раздел полного теста: кнопка итога ведёт прямо в него, а не на страницу теста
+     (02.12.2026: после итога в полный тест шёл только каждый пятый). */
+  function firstSection(t) {
+    var st = U.state(), rec = st && st.tests && st.tests[t.id], secs = (rec && rec.sections) || {};
+    return t.sections.filter(function (s) { return !(secs[s.type] && secs[s.type].status === 'done'); })[0] || null;
+  }
   function fullTest(exam, lv) { var ts = U.testsFor(exam, lv); return U.firstOpen(U.readyOnly(ts)) || ts[0] || null; }
   function clock() { return '<span id="x-clock" class="clock">' + U.mmss(elapsedS()) + '</span>'; }
   function startClock() {
@@ -4133,7 +4139,7 @@ window.KZ = window.KZ || {};
       '<div class="actions">' + backBtn() + '<button class="btn" data-act="x-next">' + T('Дальше') + '</button><button class="btn ghost" data-act="x-skip">' + T('Пропустить') + '</button><span class="hint" id="x-msg" role="status" aria-live="polite"></span></div>';
   }
   function viewResult() {
-    var kk = KZ.lang === 'kk', lv = X.level, start = lv || ladder(X.exam)[0], full = fullTest(X.exam, start);
+    var kk = KZ.lang === 'kk', lv = X.level, start = lv || ladder(X.exam)[0], full = fullTest(X.exam, start), sec1 = full && firstSection(full);
     var n = asked() + (X.listen ? X.listen.tot : 0);
     var big = lv ? '<div class="score-big">' + lv + '</div>' : '<div class="score-big">&lt;A1</div>';
     var msg = lv ? T('Ваш примерный уровень:') + ' ' + lv : T('Похоже, пока ниже A1. Начните с уровня A1.');
@@ -4153,9 +4159,10 @@ window.KZ = window.KZ || {};
     return head(X.exam, lv ? '<span class="badge level">' + lv + '</span>' : '') +
       '<div class="kicker">' + T('Экспресс-тест') + ' · ' + esc(exN) + '</div><h1>' + msg + '</h1>' +
       '<div class="score-card">' + big + '<div><b>' + T('Это быстрая оценка, а не экзамен: точнее уровень покажет полный тест.') + '</b><div class="m">' + n + ' ' + KZ.plural(n, T('вопрос'), T('вопроса'), T('вопросов')) + ' · ' + U.mmss(X.seconds) + '</div></div></div>' +
-      '<div class="notice info"><ul>' + rows + '</ul>' + auNote + '</div>' +
-      '<div class="actions">' + (full ? '<a class="btn" href="#/test/' + full.id + '">' + (kk ? start + ' деңгейіндегі толық тестті тапсыру' : 'Пройти полный тест ' + start) + '</a>' : '') + share +
+      '<div class="actions">' + (full ? '<a class="btn" href="#/test/' + full.id + (sec1 ? '/' + sec1.type : '') + '">' + (kk ? start + ' деңгейіндегі толық тестті тапсыру' : 'Пройти полный тест ' + start) + '</a>' : '') + share +
       '<button class="btn ghost" data-act="x-again">' + T('Пройти заново') + '</button></div>' +
+      (sec1 ? '<p class="small muted">' + T('Следующий раздел:') + ' ' + esc(LK(KZ.sectionTypes[sec1.type], 'label')) + '</p>' : '') +
+      '<div class="notice info"><ul>' + rows + '</ul>' + auNote + '</div>' +
       '<details class="mt"><summary>' + T('Разбор ответов') + '</summary>' + review + '</details>';
   }
 

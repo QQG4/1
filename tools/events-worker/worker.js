@@ -9,7 +9,7 @@ import { VIDEO_UTC, NUDGE_UTC, previewNext, onCallback, onOwnerText, publishVide
 import { tgBase } from './tgapi.js';
 import { handleWriting, purgeWritingRate } from '../writing-api.js';   // проверка письма командой: приём работ посетителей и служебные запросы (17.11.2026)
 import { runPlan, linkTakenToday } from './plan.js';
-import { wStart, wCallback, wMy, wDelete, notifyWritingReady } from './writing-bot.js';
+import { wStart, wCallback, wMy, wDelete, notifyWritingReady, messageAuthor } from './writing-bot.js';
 import { IG_PREP_UTC, IG_PUB_UTC, igPrepare, igPublish, igRefresh, saveToken } from './ig.js';
 import { STORY_PREP_UTC, STORY_PUB_UTC, storyPrepare, storyPublish } from './stories.js';
 
@@ -44,7 +44,8 @@ export default {
     if (path === '/tg/webhook') return tgWebhook(request, env, ctx);
     if (path === '/tg/setup') return tgSetup(request, env);
     if (path === '/agent/report') return agentReport(request, env);
-    if (path === '/writing/notify') return writingNotify(request, env);   // пилот проверки письма: рассылка «отчёт готов» сразу
+    if (path === '/writing/notify') return writingNotify(request, env);
+    if (path === '/writing/message') return writingMessage(request, env);   // письмо автору работы в его чат (09.12.2026)   // пилот проверки письма: рассылка «отчёт готов» сразу
     if (path === '/sync/put' || path === '/sync/get') return transfer(request, env, path);
     if (path.startsWith('/api/writing/')) return writing(request, env);
     const origin = request.headers.get('Origin') || '';
@@ -426,6 +427,15 @@ async function writingNotify(request, env) {
   if (request.method !== 'POST' || !env.AGENT_KEY || request.headers.get('X-Agent-Key') !== env.AGENT_KEY) return new Response('forbidden', { status: 403 });
   if (!env.TG_BOT_TOKEN) return new Response('telegram not configured', { status: 503 });
   return new Response(JSON.stringify(await notifyWritingReady(env)), { headers: { 'Content-Type': 'application/json' } });
+}
+
+/* Письмо автору работы от команды: POST с X-Agent-Key, тело JSON {code, text}. Подробности в messageAuthor (writing-bot.js). */
+async function writingMessage(request, env) {
+  if (request.method !== 'POST' || !env.AGENT_KEY || request.headers.get('X-Agent-Key') !== env.AGENT_KEY) return new Response('forbidden', { status: 403 });
+  if (!env.TG_BOT_TOKEN) return new Response('telegram not configured', { status: 503 });
+  let d; try { d = await request.json(); } catch (e) { return new Response('bad json', { status: 400 }); }
+  const r = await messageAuthor(env, d && d.code, d && d.text);
+  return new Response(JSON.stringify(r), { status: r.ok ? 200 : 400, headers: { 'Content-Type': 'application/json' } });
 }
 
 // Срок хранения — 12 месяцев (обещан на странице /privacy/). Раз в сутки по расписанию из wrangler.toml

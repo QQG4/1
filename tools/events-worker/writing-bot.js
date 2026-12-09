@@ -206,6 +206,20 @@ export async function wDelete(env, m, rawArg) {
    Не доставлено (сеть, 5xx) — notified снимаем, следующий запуск попробует снова. 403 «бот заблокирован» (и «чат не найден») —
    notified снимаем и ставим blocked: по часам больше не пытаемся, пока человек сам не напишет боту `/start w_<код>` снова.
    429 — прекращаем запуск, остаток вернётся в очередь. Возвращает {sent, failed, blocked}. */
+/* Письмо автору от команды (09.12.2026): текст в чат, привязанный к работе. В тексте {code} → QT-XXXX-XXXX, {link} → ссылка на лист.
+   Только работы с привязанным чатом и без отметки blocked. Возвращает {ok, error?}. */
+export async function messageAuthor(env, rawCode, text) {
+  const code = normalizeCode(rawCode);
+  text = String(text || '').trim();
+  if (!code || !text) return { ok: false, error: 'bad request' };
+  const row = await env.DB.prepare(`SELECT chat, blocked FROM writing_submissions WHERE code = ?`).bind(code).first();
+  if (!row || !row.chat) return { ok: false, error: 'no chat' };
+  if (row.blocked) return { ok: false, error: 'blocked' };
+  const body = text.split('{code}').join(codeLabel(code)).split('{link}').join(sheetLink(env, code)).slice(0, 4000);
+  const r = await tgRaw(env, 'sendMessage', { chat_id: row.chat, text: body, disable_web_page_preview: true });
+  return r.ok ? { ok: true } : { ok: false, error: 'telegram ' + r.status + ' ' + r.desc.slice(0, 100) };
+}
+
 export async function notifyWritingReady(env, max = NOTIFY_MAX) {
   const out = { sent: 0, failed: 0, blocked: 0 };
   if (!env.TG_BOT_TOKEN || !env.DB) return out;

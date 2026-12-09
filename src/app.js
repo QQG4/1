@@ -1908,7 +1908,8 @@
       .then(function (x) {
         var code = String(x.d.code || '');
         if (!x.ok || !/^[2-9A-HJ-NP-Z]{8}$/.test(code)) return fail(x.d.error === 'too_long' ? T('Текст слишком длинный: допустимо до 8000 знаков.') : x.d.error === 'too_short' ? T('Для проверки нужно не меньше 50 слов, сейчас:') + ' ' + n
-          : x.d.error === 'too_fast' ? T('Слишком быстро. Подождите несколько секунд и нажмите ещё раз.') : x.d.error === 'busy' ? T('Сейчас мы получаем очень много работ. Попробуйте отправить текст чуть позже.') : '');
+          : x.d.error === 'too_fast' ? T('Слишком быстро. Подождите несколько секунд и нажмите ещё раз.') : x.d.error === 'busy' ? T('Сейчас мы получаем очень много работ. Попробуйте отправить текст чуть позже.')
+          : x.d.error === 'closed' ? (konkursSlots = null, T(x.d.why === 'full' ? 'Приём работ на проверку закрыт: все 30 мест конкурса заняты.' : 'Приём работ на проверку сейчас закрыт.')) : '');
         ui.busy = false; ui.msg = '';
         state.writing = (state.writing || []).filter(function (e) { return e.code !== code; });
         state.writing.push({ code: code, ts: Date.now(), test: t.id, task: taskId, h: h, w: n, p: String(task.prompt || '').replace(/\s+/g, ' ').slice(0, 100) });
@@ -1927,15 +1928,42 @@
     var cls = st === 'ready' ? 'ok' : 'muted', txt = st === 'ready' ? T('готов') : st === 'new' ? T('получен') : st === 'none' ? T('не найден') : st === 'err' ? T('статус неизвестен') : '…';
     return '<span class="wr-st" data-wr-st><span class="badge ' + cls + '">' + txt + '</span>' + (st === 'ready' ? wrOpenLink(code, 'wr-open small') : '') + '</span>';
   }
+  /* Конкурс 2 «100 подписчиков» (09.12.2026): первые 30 работ с 10 по 16 декабря. Сколько мест осталось и открыт ли приём, знает воркер
+     (GET /api/writing/slots, WR_CAMPAIGN в tools/writing-api.js); ответ держим минуту, страница дорисовывает строку мест и закрывает форму. */
+  var konkursSlots = null;   // {at, d: ответ slots} | {at, busy: true}
+  function konkursSlotsLine(d) {
+    if (!d || !d.on) return '';
+    if (!d.open) return T(d.why === 'ended' ? 'Конкурс закончился 16 декабря, приём закрыт. Следите за новостями в нашем Telegram-канале.'
+      : 'Все 30 мест заняты, приём закрыт. Спасибо всем, кто прислал работы! Следите за новостями в нашем Telegram-канале.');
+    return T('Свободных мест: {n} из {max}.').replace('{n}', d.left).replace('{max}', d.max);
+  }
+  function konkursSlotsFetch() {
+    var s = konkursSlots;
+    if (!WR_ON || (s && (s.busy || Date.now() - s.at < 60000))) return;
+    konkursSlots = { at: Date.now(), busy: true, d: s && s.d };
+    fetch(WR_API + '/api/writing/slots').then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { konkursSlots = { at: Date.now(), d: d && typeof d === 'object' ? d : null }; })
+      .catch(function () { konkursSlots = { at: Date.now(), d: null }; })
+      .then(function () {
+        var el = document.getElementById('konkurs-slots'), d = konkursSlots.d;
+        if (!el || !d || !d.on) return;
+        el.textContent = konkursSlotsLine(d);
+        if (!d.open) { var f = document.getElementById('konkurs-form'); if (f) f.parentNode.removeChild(f); el.className = 'block'; }
+      });
+  }
   function viewKonkurs() {
-    var task = KONKURS.sections[0].tasks[0], n = wordCount(konkursText);
+    var task = KONKURS.sections[0].tasks[0], n = wordCount(konkursText), d = konkursSlots && konkursSlots.d;
     var body = '<h1>' + T('Конкурс эссе') + '</h1>' +
-      '<p class="lede">' + T('Наша команда проверит 20 эссе по критериям ҚАЗТЕСТ: балл по каждому критерию, ваш текст с пометками и три шага до следующей работы.') + '</p>' +
-      '<p>' + T('Приём до среды, 2 декабря. В четверг, 3 декабря, выберем 20 работ случайно и опубликуем их коды в нашем Telegram-канале.') + ' ' +
+      '<p class="lede">' + T('В нашем Telegram-канале уже 100 подписчиков. В честь этого наша команда бесплатно проверит первые 30 работ, отправленные с 10 декабря: балл по каждому критерию ҚАЗТЕСТ, ваш текст с пометками и три шага до следующей работы.') + '</p>' +
+      '<p>' + T('Приём до среды, 16 декабря, или пока не наберём 30 работ. Отчёт придёт в течение суток после отправки.') + ' ' +
       T('Подпишитесь на наш Telegram-канал, Instagram и TikTok.') + '</p>';
     if (!WR_ON) return topbar([{ label: T('Хаб'), href: '#/' }]) + body + '<p class="small muted">' + T('Приём работ сейчас закрыт.') + '</p>';
-    return topbar([{ label: T('Хаб'), href: '#/' }]) + body +
-      '<div class="block"><span class="setlabel">' + T('Тема') + '</span><p lang="kk">' + esc(task.prompt) + '</p>' +
+    setTimeout(konkursSlotsFetch, 0);
+    var closed = d && d.on && !d.open;
+    var slots = '<p id="konkurs-slots" class="' + (closed ? 'block' : 'small muted') + '" role="status">' + esc(konkursSlotsLine(d)) + '</p>';
+    if (closed) return topbar([{ label: T('Хаб'), href: '#/' }]) + body + slots;
+    return topbar([{ label: T('Хаб'), href: '#/' }]) + body + slots +
+      '<div class="block" id="konkurs-form"><span class="setlabel">' + T('Тема') + '</span><p lang="kk">' + esc(task.prompt) + '</p>' +
       '<p class="small muted">' + T('Напишите эссе на эту тему, от 50 слов. Писать можно сразу здесь.') + ' ' +
       T('Можно отправить и текст из раздела письма любого теста ҚАЗТЕСТ или QazResmiTest.') + '</p>' +
       '<textarea class="essay" id="konkurs-text" lang="kk" spellcheck="false" placeholder="Жазыңыз…">' + esc(konkursText) + '</textarea>' +

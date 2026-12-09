@@ -52,6 +52,42 @@ export const WR_LIMITS = {
   rateKeepDays: 3,        // как долго хранятся счётчики потолка (чистит ночной cron воркера)
 };
 
+/* Конкурс 2 «100 подписчиков» (решение владельца 09.12.2026): бесплатно проверяем первые 30 работ с чт 10.12 по ср 16.12 включительно
+   (по Алматы, UTC+5). До начала приём как обычно и в счёт не идёт; в окне каждая новая работа занимает место; мест нет или окно
+   закончилось - приём закрыт (409 {error:'closed', why:'full'|'ended'}), сайт вежливо отказывает. Счётчик - строка writing_rate
+   с ключом key: ночная чистка трогает только h* и d*, удаление работы место не возвращает. Место берётся атомарно до вставки
+   (UPDATE ... WHERE n < max RETURNING), поэтому больше max не пройдёт даже при одновременных отправках; сбой вставки место отдаёт.
+   Новый конкурс - новые key/from/until/max; null - без конкурса, приём открыт как раньше. */
+export const WR_CAMPAIGN = { key: 'k100', from: Date.UTC(2026, 11, 9, 19), until: Date.UTC(2026, 11, 16, 19), max: 30 };
+
+async function campaignUsed(env, c) {
+  try {
+    const r = await env.DB.prepare(`SELECT n FROM writing_rate WHERE bucket = ?`).bind(c.key).first();
+    return (r && r.n) || 0;
+  } catch (e) { return 0; }
+}
+/* Состояние для страницы конкурса: GET /api/writing/slots → {on, open, why?, max, used, left, from, until}. */
+export async function campaignSlots(env, now = Date.now(), c = WR_CAMPAIGN) {
+  if (!c) return reply(200, { on: false, open: true });
+  const used = await campaignUsed(env, c), left = Math.max(0, c.max - used);
+  const why = now >= c.until ? 'ended' : now >= c.from && left === 0 ? 'full' : '';
+  const out = { on: true, open: !why, max: c.max, used: Math.min(used, c.max), left, from: c.from, until: c.until };
+  if (why) out.why = why;
+  return reply(200, out);
+}
+/* Взять место: '' - можно принимать (в окне место уже занято), 'full' | 'ended' - отказ. Вне окна до начала - '' без счёта. */
+async function campaignTake(env, now, c) {
+  if (!c || now < c.from) return '';
+  if (now >= c.until) return 'ended';
+  await env.DB.prepare(`INSERT OR IGNORE INTO writing_rate (bucket, n) VALUES (?, 0)`).bind(c.key).run();
+  const r = await env.DB.prepare(`UPDATE writing_rate SET n = n + 1 WHERE bucket = ? AND n < ? RETURNING n`).bind(c.key, c.max).first();
+  return r ? '' : 'full';
+}
+async function campaignGiveBack(env, now, c) {
+  if (!c || now < c.from || now >= c.until) return;
+  try { await env.DB.prepare(`UPDATE writing_rate SET n = n - 1 WHERE bucket = ? AND n > 0`).bind(c.key).run(); } catch (e) {}
+}
+
 /* Слова считаем так же, как клиент (wordCount в app.js): последовательности не-пробельных знаков. */
 export function countWords(s) {
   const m = String(s || '').trim().match(/[^\s]+/g);
@@ -113,7 +149,7 @@ export async function purgeWritingRate(env, now = Date.now()) {
 /* Приём работы. raw — тело запроса строкой. Возвращает {status, json}; в базу пишет только при успехе.
    Порядок проверок: размер и JSON → ловушка hp (молча, ответ как при успехе) → текст и задание → время над заданием t →
    повтор того же текста (прежний код, потолок не тратит) → общий потолок → запись → счётчик. */
-export async function submitWriting(env, raw, now = Date.now()) {
+export async function submitWriting(env, raw, now = Date.now(), campaign = WR_CAMPAIGN) {
   if (!env || !env.DB) return reply(500, { error: 'no_db' });
   raw = String(raw || '');
   if (raw.length > WR_LIMITS.bodyMax) return reply(413, { error: 'too_large' });
@@ -154,6 +190,9 @@ export async function submitWriting(env, raw, now = Date.now()) {
   const wait = await rateBusy(env, now);
   if (wait) return reply(429, { error: 'busy', retry: wait }, { 'Retry-After': String(wait) });
 
+  const closed = await campaignTake(env, now, campaign);   // конкурс: место берётся до вставки, при сбое ниже возвращается
+  if (closed) return reply(409, { error: 'closed', why: closed });
+
   for (let i = 0; i < WR_LIMITS.codeTries; i++) {
     const code = newWritingCode();
     const r = await env.DB.prepare(
@@ -162,6 +201,7 @@ export async function submitWriting(env, raw, now = Date.now()) {
       .bind(code, now, test, task, level, lang, words, prompt, text, utm, ref, now, hash).run();
     if (r && r.meta && r.meta.changes === 1) { await rateCount(env, now); return reply(200, { code, label: codeLabel(code), status: 'new', dup: false }); }   // код занят — берём другой
   }
+  await campaignGiveBack(env, now, campaign);
   return reply(500, { error: 'no_code' });
 }
 
@@ -294,7 +334,7 @@ async function readLimited(request, max) {
   return new TextDecoder().decode(all);
 }
 
-const PATHS = new Set(['/api/writing/submit', '/api/writing/status', '/api/writing/list', '/api/writing/report', '/api/writing/delete']);
+const PATHS = new Set(['/api/writing/submit', '/api/writing/status', '/api/writing/list', '/api/writing/report', '/api/writing/delete', '/api/writing/slots']);
 /* Обёртка для воркера: возвращает Response, если путь наш, иначе null (воркер идёт дальше по своим маршрутам).
    headers — дополнительные заголовки ответа (публичный воркер передаёт сюда CORS); no-store всегда:
    статус меняется, кэшировать его нельзя. */
@@ -338,6 +378,7 @@ export async function handleWriting(request, env, headers = {}) {
       return out(await publishWriting(env, raw));
     }
     if (request.method !== 'GET') return out(reply(405, { error: 'get_only' }));
+    if (path === '/api/writing/slots') return out(await campaignSlots(env));   // посетителю: свободные места конкурса, только числа
     return out(await writingStatus(env, url.searchParams.get('code')));
   } catch (e) {
     return out(reply(500, { error: 'server' }));

@@ -7,7 +7,7 @@
 
 import { VIDEO_UTC, NUDGE_UTC, previewNext, onCallback, onOwnerText, publishVideo, queueStatus, queue } from './videos.js';
 import { tgBase } from './tgapi.js';
-import { handleWriting, purgeWritingRate } from '../writing-api.js';   // проверка письма командой: приём работ посетителей и служебные запросы (17.11.2026)
+import { handleWriting, purgeWritingRate, campaignSlots } from '../writing-api.js';   // проверка письма командой: приём работ посетителей и служебные запросы (17.11.2026)
 import { runPlan, linkTakenToday } from './plan.js';
 import { wStart, wCallback, wMy, wDelete, notifyWritingReady, messageAuthor } from './writing-bot.js';
 import { IG_PREP_UTC, IG_PUB_UTC, igPrepare, igPublish, igRefresh, saveToken } from './ig.js';
@@ -44,10 +44,10 @@ export default {
     if (path === '/tg/webhook') return tgWebhook(request, env, ctx);
     if (path === '/tg/setup') return tgSetup(request, env);
     if (path === '/agent/report') return agentReport(request, env);
-    if (path === '/writing/notify') return writingNotify(request, env);
-    if (path === '/writing/message') return writingMessage(request, env);   // письмо автору работы в его чат (09.12.2026)   // пилот проверки письма: рассылка «отчёт готов» сразу
+    if (path === '/writing/notify') return writingNotify(request, env);   // пилот проверки письма: рассылка «отчёт готов» сразу
+    if (path === '/writing/message') return writingMessage(request, env);   // письмо автору работы в его чат (09.12.2026)
     if (path === '/sync/put' || path === '/sync/get') return transfer(request, env, path);
-    if (path.startsWith('/api/writing/')) return writing(request, env);
+    if (path.startsWith('/api/writing/')) return writing(request, env, ctx);
     const origin = request.headers.get('Origin') || '';
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(origin) });
     if (request.method !== 'POST') return new Response('POST only', { status: 405, headers: cors(origin) });
@@ -413,12 +413,32 @@ async function agentReport(request, env) {
    получает 403 до любой работы с базой, а ответ не содержит разрешающего заголовка. Тела запросов посетителя - text/plain, поэтому
    предварительного запроса CORS нет (как у событий); OPTIONS всё равно отвечает, на случай клиентов, которые его пришлют.
    Запрос без Origin (скрипт конвейера, curl) проходит так же, как у событий: служебное закрыто ключом, посетительское защищено потолком. */
-async function writing(request, env) {
+async function writing(request, env, ctx) {
   const origin = request.headers.get('Origin') || '';
   const h = Object.assign(cors(origin, env), { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Accept' });
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: h });
   if (origin && !originOk(origin, env)) return new Response('forbidden origin', { status: 403, headers: h });
-  return (await handleWriting(request, env, h)) || new Response('not found', { status: 404, headers: h });
+  const res = (await handleWriting(request, env, h)) || new Response('not found', { status: 404, headers: h });
+  if (ctx && res.status === 200 && request.method === 'POST' && new URL(request.url).pathname === '/api/writing/submit') ctx.waitUntil(writingArrived(env, res.clone()));
+  return res;
+}
+
+/* Владельцу в Telegram: пришла новая работа (10.12.2026). Повтор того же текста (dup) и ловушка для ботов (вымышленный код, которого нет в базе)
+   сообщения не дают. Текст работы не пересылаем: только код, тест, уровень, объём и, пока идёт конкурс, сколько мест занято. */
+async function writingArrived(env, res) {
+  try {
+    if (!env.TG_BOT_TOKEN || !env.TG_OWNER_CHAT) return;
+    const d = await res.json();
+    if (!d || d.dup || !d.code) return;
+    const w = await env.DB.prepare(`SELECT test, task, level, lang, words FROM writing_submissions WHERE code = ?`).bind(d.code).first();
+    if (!w) return;
+    const c = (await campaignSlots(env)).json;
+    const lines = ['Новая работа на проверку ' + (d.label || d.code),
+      'тест: ' + String(w.test || '').slice(0, 40) + (w.level ? ', уровень ' + w.level : '') + ', слов ' + w.words + ', язык сайта ' + w.lang,
+      c && c.on && Date.now() >= c.from && Date.now() < c.until ? 'конкурс: занято ' + c.used + ' из ' + c.max : null,
+      'Автопроверка возьмёт её в ближайший запуск (каждые 3 часа, 8:40–23:40).'];
+    await tg(env, 'sendMessage', { chat_id: env.TG_OWNER_CHAT, text: lines.filter(Boolean).join('\n'), disable_web_page_preview: true });
+  } catch (e) { console.log('writing arrived: ' + String(e && e.message || e).slice(0, 160)); }
 }
 
 /* Рассылка «отчёт готов» по требованию: тот же код, что в ежечасном расписании (writing-bot.js). Заголовок X-Agent-Key, как у /agent/report.

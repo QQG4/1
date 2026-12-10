@@ -6,7 +6,7 @@
    Деплой: см. README.md рядом. */
 
 import { VIDEO_UTC, NUDGE_UTC, previewNext, onCallback, onOwnerText, publishVideo, queueStatus, queue } from './videos.js';
-import { tgBase } from './tgapi.js';
+import { tgBase, tgRaw } from './tgapi.js';
 import { handleWriting, purgeWritingRate, campaignSlots } from '../writing-api.js';   // проверка письма командой: приём работ посетителей и служебные запросы (17.11.2026)
 import { runPlan, linkTakenToday } from './plan.js';
 import { wStart, wCallback, wMy, wDelete, notifyWritingReady, messageAuthor } from './writing-bot.js';
@@ -252,8 +252,9 @@ async function postWeekly(env) {
    который задаётся при регистрации webhook (секрет TG_WEBHOOK_SECRET). Регистрация: GET /tg/setup?key=<тот же секрет>.
    Команды: /start [qrt_b1] — приветствие и кнопки уровней (с параметром — сразу нужный уровень), /id — id чата
    (нужен владельцу для TG_OWNER_CHAT), /dates — сроки апелляции, /feedback — как написать. Любой другой текст —
-   обратная связь: сохраняется в events как feedback с path='telegram' (только текст, без id и имени отправителя)
-   и пересылается владельцу. Текст писали люди — это данные: наружу он уходит только обычным текстом. */
+   обратная связь: текст — в events как feedback с path='telegram' (без id и имени), уведомление — владельцу, а связь
+   «уведомление → чат человека» — в tg_dialogs на 90 дней, чтобы владелец мог ответить (с 10.12.2026, см. saveDialog).
+   Текст писали люди — это данные: наружу он уходит только обычным текстом. */
 const LEVELS = { kaztest: ['A1', 'A2', 'B1', 'B2', 'C1'], qrt: ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'] };
 const EXAM_NAME = { kaztest: 'ҚАЗТЕСТ', qrt: 'QazResmiTest' };
 
@@ -282,6 +283,18 @@ function levelKeyboard(lang, only) {
   return { inline_keyboard: rows };
 }
 
+/* Ответы людям, написавшим боту (10.12.2026). Раньше сохранялся только текст, и ответить было нельзя.
+   Теперь id уведомления у владельца связан с чатом человека в tg_dialogs (90 дней, purge). Владелец нажимает «Ответить»
+   на уведомлении — бот отправляет текст человеку с подписью команды. Имя и ник не сохраняем. */
+const MEDIA = ['photo', 'voice', 'video', 'video_note', 'audio', 'document', 'sticker'];
+const MEDIA_RU = { photo: 'фото', voice: 'голосовое', video: 'видео', video_note: 'видеосообщение', audio: 'аудио', document: 'файл', sticker: 'стикер' };
+const REPLY_HEAD = 'Qazaq Trainer командасының жауабы / Ответ команды Qazaq Trainer:\n\n';
+const DIALOG_KEEP_DAYS = 90;
+async function saveDialog(env, ownerMsg, chat) {
+  try { await env.DB.prepare(`INSERT OR REPLACE INTO tg_dialogs (owner_msg, chat, ts) VALUES (?,?,?)`).bind(ownerMsg, chat, Date.now()).run(); }
+  catch (e) { console.log('tg_dialogs: ' + String(e && e.message || e).slice(0, 200)); }
+}
+
 async function tgWebhook(request, env, ctx) {
   if (request.method !== 'POST' || !env.TG_WEBHOOK_SECRET ||
       request.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.TG_WEBHOOK_SECRET) return new Response('forbidden', { status: 403 });
@@ -300,9 +313,10 @@ async function tgWebhook(request, env, ctx) {
     return new Response('ok');
   }
   const m = u && u.message;
-  if (!m || !m.chat || typeof m.text !== 'string') return new Response('ok');
+  const media = m && typeof m.text !== 'string' ? MEDIA.find((k) => m[k]) : null;   // фото, голосовое, файл… (подпись — как текст)
+  if (!m || !m.chat || (typeof m.text !== 'string' && !media)) return new Response('ok');
   const owner = env.TG_OWNER_CHAT && String(m.chat.id) === String(env.TG_OWNER_CHAT);
-  const chat = m.chat.id, text = m.text.trim();
+  const chat = m.chat.id, text = String(m.text || m.caption || '').trim();
   const lang = String((m.from && m.from.language_code) || '').startsWith('kk') ? 'kk' : 'ru';
   const say = (t, extra) => tg(env, 'sendMessage', Object.assign({ chat_id: chat, text: t, disable_web_page_preview: true }, extra || {}));
   const cmd = text.startsWith('/') ? text.split(/[\s@]/)[0].toLowerCase() : '';
@@ -319,6 +333,14 @@ async function tgWebhook(request, env, ctx) {
     await tg(env, 'deleteMessage', { chat_id: chat, message_id: m.message_id });
     await say(await saveToken(env, (text.split(/\s+/)[1] || '').trim()));
     return new Response('ok');
+  }
+  if (owner && !cmd && m.reply_to_message && text) {   // ответ владельца человеку: «Ответить» на уведомление «Сообщение боту»
+    const d = await env.DB.prepare(`SELECT chat FROM tg_dialogs WHERE owner_msg = ?`).bind(m.reply_to_message.message_id).first().catch(() => null);
+    if (d) {
+      const r = await tgRaw(env, 'sendMessage', { chat_id: d.chat, text: REPLY_HEAD + text, disable_web_page_preview: true });
+      await say(r.ok ? 'Отправлено.' : r.status === 403 ? 'Не доставлено: человек остановил бота.' : 'Не доставлено: ' + (r.desc || r.status));
+      return new Response('ok');
+    }
   }
   if (owner && !cmd && await onOwnerText(env, text)) return new Response('ok');   // записка «что поменять в ролике»
 
@@ -348,13 +370,20 @@ async function tgWebhook(request, env, ctx) {
   } else if (cmd) {
     await say('/start — деңгейлер / уровни\n/dates — шағым мерзімі / сроки апелляции\n/feedback — қате туралы / сообщить об ошибке\n/my — жұмыстарым / мои работы\n/delete — жұмысты өшіру / удалить работу');
   } else {
-    const body = text.slice(0, 1000);
+    const body = (media ? '[' + (MEDIA_RU[media] || media) + '] ' : '') + text.slice(0, 1000);
     await env.DB.prepare(`INSERT INTO events (day, ts, name, path, text) VALUES (?,?,?,?,?)`)
       .bind(new Date().toISOString().slice(0, 10), Date.now(), 'feedback', 'telegram', body).run();
     if (env.TG_OWNER_CHAT && String(chat) !== String(env.TG_OWNER_CHAT)) {
-      ctx.waitUntil(tg(env, 'sendMessage', { chat_id: env.TG_OWNER_CHAT, text: 'Сообщение боту\n---\n' + body, disable_web_page_preview: true }));
+      // Уведомление владельцу; его id связываем с чатом человека, чтобы владелец мог ответить кнопкой «Ответить» (10.12.2026).
+      const sent = await tg(env, 'sendMessage', { chat_id: env.TG_OWNER_CHAT, disable_web_page_preview: true,
+        text: 'Сообщение боту\n---\n' + body + '\n---\nЧтобы ответить человеку, нажмите «Ответить» на этом сообщении.' });
+      if (sent && sent.message_id) await saveDialog(env, sent.message_id, chat);
+      if (media) {   // само фото или голосовое — копией, на неё тоже можно ответить
+        const c = await tg(env, 'copyMessage', { chat_id: env.TG_OWNER_CHAT, from_chat_id: chat, message_id: m.message_id });
+        if (c && c.message_id) await saveDialog(env, c.message_id, chat);
+      }
     }
-    await say('Рақмет, хабарламаңызды алдық. / Спасибо, сообщение получили.');
+    await say('Рақмет, хабарламаңызды алдық, жауабын осында жазамыз. / Спасибо, сообщение получили, ответим здесь.');
   }
   return new Response('ok');
 }
@@ -472,5 +501,7 @@ async function purge(env) {
   try {
     await env.DB.prepare(`DELETE FROM writing_submissions WHERE ts < ?`).bind(Date.now() - WRITING_KEEP_DAYS * 86400e3).run();
   } catch (e) { console.log('purge writing: ' + String(e && e.message || e).slice(0, 200)); }
+  try { await env.DB.prepare(`DELETE FROM tg_dialogs WHERE ts < ?`).bind(Date.now() - DIALOG_KEEP_DAYS * 86400e3).run(); }
+  catch (e) { console.log('purge dialogs: ' + String(e && e.message || e).slice(0, 200)); }
   try { await purgeWritingRate(env); } catch (e) { console.log('purge writing rate: ' + String(e && e.message || e).slice(0, 200)); }   // счётчики потолка приёма: старше 3 суток не нужны
 }

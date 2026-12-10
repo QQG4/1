@@ -91,3 +91,8 @@ CREATE TABLE IF NOT EXISTS writing_rate (
   bucket TEXT PRIMARY KEY,
   n INTEGER NOT NULL
 );
+
+-- Ответы людям, написавшим боту (10.12.2026, migrate-2026-12-10-dialogs.sql): owner_msg — id уведомления в чате владельца,
+-- chat — чат человека. Владелец отвечает на уведомление кнопкой «Ответить», бот пересылает ответ. Строки старше 90 дней удаляет purge().
+CREATE TABLE IF NOT EXISTS tg_dialogs (owner_msg INTEGER PRIMARY KEY, chat INTEGER NOT NULL, ts INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS tg_dialogs_ts ON tg_dialogs (ts);

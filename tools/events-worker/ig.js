@@ -57,10 +57,12 @@ export async function igPrepare(env, queue) {
   if (IG_PAUSED) return;
   const a = await auth(env); if (!a) return;
   if ((await rows(env, `SELECT n FROM ig_posts WHERE status = 'container'`)).length) return;   // прошлый ещё не вышел
-  const next = await rows(env, `SELECT n FROM tg_videos WHERE status IN ('approved', 'published')
-    AND n NOT IN (SELECT n FROM ig_posts WHERE status IN ('published', 'container', 'error', 'skipped')) ORDER BY (n < 1000), n LIMIT 1`);   // от 1000 — прогрев, раньше очереди
-  if (!next.length) return owner(env, 'Instagram: одобренных роликов нет, ближайший Reels не выйдет. Нажмите ✅ под роликом в боте.');
-  const item = (await queue(env)).find((x) => x.n === next[0].n);
+  const cand = await rows(env, `SELECT n FROM tg_videos WHERE status IN ('approved', 'published')
+    AND n NOT IN (SELECT n FROM ig_posts WHERE status IN ('published', 'container', 'error', 'skipped')) ORDER BY (n < 1000), n LIMIT 40`);   // от 1000 — прогрев, раньше очереди
+  if (!cand.length) return owner(env, 'Instagram: одобренных роликов нет, ближайший Reels не выйдет. Нажмите ✅ под роликом в боте.');
+  // Праздничные ролики (14.12.2026): not_before в queue.json — не раньше этой даты по Алматы
+  const q = await queue(env), today = new Date(Date.now() + 5 * 36e5).toISOString().slice(0, 10);
+  const item = cand.map((c) => q.find((x) => x.n === c.n)).find((x) => x && !(x.not_before && x.not_before > today));
   if (!item) return;
   const r = await graph('POST', a.user_id + '/media', { media_type: 'REELS', video_url: SELF + item.file,
     caption: (item.caption_ig || item.caption).slice(0, 2200), share_to_feed: 'true', access_token: a.token });

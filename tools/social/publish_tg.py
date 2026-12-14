@@ -44,7 +44,8 @@ def main():
     # Вне банка (19.11.2026): ролики прогрева конкурса эссе. Номера с 1001, чтобы номера банка не сдвигались;
     # воркер выпускает номера от 1000 раньше остальных одобренных (videos.js, ig.js).
     # Серия «по-казахски за 15 секунд» (23.11.2026, по аналитике роликов): номера с 1101, выходит раньше банка, после прогрева.
-    for k, (folder, start) in enumerate([('прогрев-письмо/ролики', 1001), ('по-казахски', 1101)]):
+    # Праздничные ролики (14.12.2026): номера с 1010, раньше серии; not_before — воркер не выпустит раньше даты (ig.js, videos.js).
+    for k, (folder, start) in enumerate([('прогрев-письмо/ролики', 1001), ('праздники', 1010), ('по-казахски', 1101)]):
         scen = ROOT / folder / 'сценарии.json'
         if not scen.exists(): continue
         for i, v in enumerate(json.loads(scen.read_text())['videos']):
@@ -54,7 +55,8 @@ def main():
             shutil.copy2(mp4, OUT / name)
             queue.append({'n': start + i, 'id': v['id'], 'slot': v['slot'], 'date': v['date'], 'file': name,
                           'caption': tg_caption(mp4.with_suffix('.txt').read_text()),
-                          'caption_ig': ig_caption(mp4.with_suffix('.txt').read_text())})
+                          'caption_ig': ig_caption(mp4.with_suffix('.txt').read_text()),
+                          **({'not_before': v['date']} if folder == 'праздники' else {})})
     (OUT / 'queue.json').write_text(json.dumps(queue, ensure_ascii=False, indent=1))
     print('%d роликов → %s' % (len(queue), OUT))
 

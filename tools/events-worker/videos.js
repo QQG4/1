@@ -103,7 +103,10 @@ export async function publishVideo(env) {
   if (!env.TG_BOT_TOKEN || !env.TG_CHANNEL) return;
   if (Date.now() >= DAILY_UNTIL && !VIDEO_DAYS.includes(new Date().getUTCDay())) return;
   // номера от 1000 — ролики вне банка (прогрев): выходят раньше очереди
-  const next = await rows(env, `SELECT n, file_id FROM tg_videos WHERE status = 'approved' ORDER BY (n < 1000), n LIMIT 1`);
+  const cand = await rows(env, `SELECT n, file_id FROM tg_videos WHERE status = 'approved' ORDER BY (n < 1000), n LIMIT 40`);
+  // праздничные ролики (14.12.2026): not_before в queue.json — не раньше этой даты по Алматы
+  const qq = await queue(env), today = new Date(Date.now() + 5 * 36e5).toISOString().slice(0, 10);
+  const next = cand.filter((c) => { const x = qq.find((y) => y.n === c.n); return !(x && x.not_before && x.not_before > today); }).slice(0, 1);
   if (!next.length) {
     if (env.TG_OWNER_CHAT) await api(env, 'sendMessage', { chat_id: env.TG_OWNER_CHAT, text: 'Сегодня ролик в канал не вышел: одобренных нет. Нажмите ✅ под роликом выше.' });
     return previewNext(env);

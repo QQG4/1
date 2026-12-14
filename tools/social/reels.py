@@ -50,7 +50,8 @@ KK_VOICE = ms.DAULET   # 04.11.2026 владелец: казахский гол�
 RU_VOICE = {ms.DAULET: 'ru-RU-DmitryNeural', ms.AIGUL: 'ru-RU-SvetlanaNeural'}
 KK_LETTERS = set('әғқңөұүһіӘҒҚҢӨҰҮҺІ')
 MOTION = '--motion' in sys.argv
-FX3D = '--3d' in sys.argv   # объёмный отсчёт, знак и кубиковые сцены из Blender, проба 31.10.2026
+FX3D = '--3d' in sys.argv
+NEWYEAR = '--newyear' in sys.argv   # 14.12.2026: снег и гирлянда поверх кадра (соцсети/_3d/newyear.mov, рисует newyear_fx.py)   # объёмный отсчёт, знак и кубиковые сцены из Blender, проба 31.10.2026
 # --eco (03.11.2026, ноутбук сильно грелся): кодировщик в один поток и быстрее, пауза между роликами, чтобы остывал
 ECO = '--eco' in sys.argv
 # --mid (04.11.2026, владелец: «где-то на 70 % мощности»): кодировщик в 4 потока, без пауз между роликами
@@ -492,6 +493,7 @@ def assemble(segs, mp4, music_start=None, overlays=()):
     music_start — секунда трека, с которой идёт фон; None — без музыки. Под речью музыка приглушается сильнее
     (sidechaincompress по голосу), в начале плавно нарастает, в конце затухает."""
     vin, ain, delays, t = [], [], [], 0.0
+    if NEWYEAR: overlays = list(overlays) + [('newyear', 0.0, 0, 0, 1080)]
     for png, dur, mp3 in segs:
         vin += ['-loop', '1', '-framerate', '30', '-t', '%.3f' % dur, '-i', str(png)]
         if mp3: ain.append(mp3); delays.append(int((t + (LEAD if t else 0)) * 1000))
